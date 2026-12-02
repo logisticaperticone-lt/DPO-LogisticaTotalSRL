@@ -13,6 +13,10 @@ on:
         description: "PRUEBA: mandar todos los mails solo a la cuenta que envía"
         type: boolean
         default: true
+      solo:
+        description: "Mandar SOLO a esta persona, de verdad (mail o nombre, ej. darian). Ignora PRUEBA."
+        type: string
+        default: ""
 
 jobs:
   resumen:
@@ -34,4 +38,5 @@ jobs:
           APP_URL: ${{ vars.APP_URL }}
           FORZAR: ${{ inputs.forzar }}
           PRUEBA: ${{ inputs.prueba }}
+          SOLO: ${{ inputs.solo }}
         run: node resumen.mjs
