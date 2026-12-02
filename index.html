@@ -51,6 +51,8 @@ table.tt{border-collapse:separate;border-spacing:0;width:100%}
 .tt th{position:sticky;top:0;background:var(--brand);color:#fff;font-size:11.5px;font-weight:600;padding:6px 10px;border-bottom:2px solid var(--accent);text-align:left;white-space:nowrap;z-index:1}
 .tt td{padding:6px 10px;border-bottom:1px solid #f0f0f0;vertical-align:top}
 .tt tr:hover td{background:var(--hover)}
+.tile.alerta{border-color:#f59e0b;background:#fffbeb}.tile.alerta .d{color:#b45309;font-weight:700}
+label.cond{display:block;margin-top:5px;padding:5px 8px;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;font-size:12px;cursor:pointer}
 .tt tr.click{cursor:pointer}
 .tt tr.grp td{background:#eef0f3;font-weight:700}
 .tt tr.grp2 td{background:#fff4ea;font-weight:700;color:#7a3e0a}
@@ -248,6 +250,7 @@ async function cargarTodo() {
     api.lista("personas"), api.lista("pilares"), api.lista("puntos"), api.lista("seg"), api.lista("pdas"), api.lista("rutinas"),
     api.getDoc("config", "general").catch(() => null), api.lista("snapshots").catch(() => []), api.getDoc("config", "glosario").catch(() => null)]);
   S.glos = glos?.items || [];
+  S.ae = (await api.getDoc("config", "autoeval").catch(() => null))?.meses || {};
   S.personas = personas.sort((a, b) => (a.orden ?? 99) - (b.orden ?? 99) || a.nombre.localeCompare(b.nombre));
   S.pilares = pilares.sort((a, b) => a.orden - b.orden);
   S.puntos = puntos.sort((a, b) => a.pilar === b.pilar ? cmpN(a.n, b.n) : PILORD(a.pilar) - PILORD(b.pilar));
@@ -259,10 +262,28 @@ async function cargarTodo() {
 const cmpN = (a, b) => { const [x1, y1] = a.split(".").map(Number), [x2, y2] = b.split(".").map(Number); return x1 - x2 || y1 - y2; };
 const PILORD = id => (S.pilares.find(p => p.id === id) || {orden: 99}).orden;
 function indexar() {
-  S.puntos.forEach(p => { if (p.regla && p.regla !== "cum" && !Array.isArray(p.regla)) p.regla = [p.regla.base, p.regla.m3, p.regla.m1]; });
   S.pilares.forEach(pl => { const c = pl.extra && pl.extra.consejos; if (c) pl.extra.consejos = c.map(x => Array.isArray(x) ? x : [x.t, x.d]); });
+  aplicarAutoeval();
   PM = new Map(S.personas.map(p => [p.id, p])); QM = new Map(S.puntos.map(p => [p.id, p])); PIL = new Map(S.pilares.map(p => [p.id, p]));
   calcularAlcance();
+}
+
+// ============================================================================ autoevaluación del mes
+// Se usa la del mes en curso; si todavía no se subió, la última que haya, con alerta.
+const mesActual = () => { const [y, m] = new Intl.DateTimeFormat("en-CA", {timeZone: "America/Argentina/Buenos_Aires", year: "numeric", month: "2-digit"}).format(new Date()).split("-"); return `${y}_${m}`; };
+let AE = {mes: null, falta: false, actual: null, origen: ""};
+function aplicarAutoeval() {
+  const meses = Object.keys(S.ae || {}).sort(), cur = mesActual();
+  S.puntos.forEach(p => { if (p.autoContenido === undefined) p.autoContenido = p.auto ?? null; });
+  if (!meses.length) { S.puntos.forEach(p => p.auto = p.autoContenido); AE = {mes: "2027_01", falta: true, actual: cur, origen: "contenido"}; return; }
+  const mes = meses.includes(cur) ? cur : meses[meses.length - 1], d = S.ae[mes];
+  S.puntos.forEach(p => { const v = d.puntos?.[p.id]; p.auto = v === undefined ? null : v; });
+  AE = {mes, falta: mes !== cur, actual: cur, origen: d.origen || ""};
+}
+const mesTxt = k => { if (!k) return "—"; const [y, m] = k.split("_"); return `${["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"][+m - 1]} ${y}`; };
+function tileAutoeval(pid) {
+  return `<div class="tile${AE.falta ? " alerta" : ""}"><div class="t">Autoevaluación · ${mesTxt(AE.mes)}</div><div class="v">${pct(pilarPct(pid, p => p.auto))}</div>
+    <div class="d">${AE.falta ? `⚠ Falta subir la de ${mesTxt(AE.actual)} · se muestra la última (${AE.mes})` : `${AE.mes} · mes en curso`}</div></div>`;
 }
 
 // ============================================================================ alcance: Trabajar / Supervisar / Acompañar
@@ -295,21 +316,26 @@ const personasAlcance = () => new Set([AL.me, ...AL.sub, ...AL.acomp].filter(Boo
 
 // ============================================================================ puntaje
 const stDe = (p, rid, ov) => (ov && ov[rid]) || S.seg[p.id]?.reqs?.[rid]?.st || "na";
-function calcRegla(p, ov) {
-  const met = id => { const s = stDe(p, id, ov); return s === "ok" || s === "nap"; };
-  const R = p.reqs.map(r => r.id);
-  if (p.regla === "cum") { if (!met(R[0])) return 0; if (!met(R[1])) return 1; return R.every(met) ? 5 : 3; }
-  const [base, m3, m1] = p.regla; const b = base.map(i => R[i-1]);
-  if (!b.every(met)) return 0;
-  const miss = R.filter(id => !b.includes(id) && stDe(p, id, ov) !== "nap" && !met(id)).length;
-  return miss === 0 ? 5 : miss <= m3 ? 3 : miss <= m1 ? 1 : 0;
+function nivReq(p, L) { const R = p.reqs.map(r => r.id); return L.r === "all" ? R : (L.r || []).map(i => R[i-1]).filter(Boolean); }
+function calcRegla(p, ov, ovc) {   // cada punto trae su propia regla (niveles 5/3/1) sacada del "Cómo puntúa" del handbook
+  const ok = id => { const s = stDe(p, id, ov); return s === "ok" || s === "nap"; };
+  const R = p.reqs.map(r => r.id), N = p.niveles || {}, cond = {...(S.seg[p.id]?.cond || {}), ...(ovc || {})};
+  for (const v of ["5", "3", "1"]) {
+    const L = N[v]; if (!L) continue;
+    const req = nivReq(p, L); if (!req.every(ok)) continue;
+    if (L.falta != null && R.filter(id => !req.includes(id) && !ok(id)).length > L.falta) continue;
+    if (L.min != null && R.filter(ok).length < L.min) continue;
+    if (L.c && !cond[v]) continue;
+    return +v;
+  }
+  return 0;
 }
 const sinRelevar = p => p.reqs.filter(r => stDe(p, r.id) === "na").length;
 function rel(p) {   // puntaje "según seguimiento": con regla y todo relevado -> calculado; si no, lo que estimó el responsable; si no, el de la auditoría
-  if (p.regla && !sinRelevar(p)) return calcRegla(p);
+  if (p.niveles && !sinRelevar(p)) return calcRegla(p);
   const e = S.seg[p.id]?.estimado; return e === undefined || e === null ? p.aud : e;
 }
-const relEsEstimado = p => !(p.regla && !sinRelevar(p)) && (S.seg[p.id]?.estimado === undefined || S.seg[p.id]?.estimado === null);
+const relEsEstimado = p => !(p.niveles && !sinRelevar(p)) && (S.seg[p.id]?.estimado === undefined || S.seg[p.id]?.estimado === null);
 function pilarPct(pid, fn, filtro) {
   let n = 0, d = 0;
   for (const p of S.puntos) { if (p.pilar !== pid || (filtro && !filtro(p))) continue; const v = fn(p); if (v == null) continue; n += v * (p.w || 1); d += 5 * (p.w || 1); }
@@ -318,8 +344,8 @@ function pilarPct(pid, fn, filtro) {
 const reqsAbiertos = p => p.reqs.filter(r => !["ok", "nap"].includes(stDe(p, r.id)));
 const pdasDe = p => S.pdas.filter(x => x.punto === p.id);
 const pdaVencido = x => x.estado !== "hecho" && x.fecha && x.fecha < hoy();
-function ganancia(p, rid) { if (!p.regla) return null; const a = calcRegla(p), b = calcRegla(p, {[rid]: "ok"}); return b - a; }
-const esLlave = (p, rid) => p.regla ? (p.regla === "cum" ? rid === p.reqs[0].id : p.regla[0].map(i => p.reqs[i-1]?.id).includes(rid)) : false;
+function ganancia(p, rid) { if (!p.niveles) return null; const a = calcRegla(p), b = calcRegla(p, {[rid]: "ok"}); return b - a; }
+const esLlave = (p, rid) => { const L = p.niveles && (p.niveles["1"] || p.niveles["3"]); return !!L && L.r !== "all" && nivReq(p, L).includes(rid); };
 function prioridad(a, b) { return (b.mand - a.mand) || ((b.fund ? 1 : 0) - (a.fund ? 1 : 0)) || ((a.aud ?? 9) - (b.aud ?? 9)) || PILORD(a.pilar) - PILORD(b.pilar) || cmpN(a.n, b.n); }
 
 // ============================================================================ rutinas
@@ -404,8 +430,8 @@ function itemPunto(p) {
     <div class="nota">${ab} requisitos abiertos · ${pd.length} PDAs${ven ? ` <span class="over">(${ven} vencidos)</span>` : ""} · ${(p.resp || []).map(x => esc(PER(x).nombre)).join(", ") || "sin responsable"}</div></div>`;
 }
 function resumenPilares() {
-  return `<div class="card" style="padding:0;overflow:hidden;margin-top:12px"><div style="padding:12px 14px 6px"><h3>🏛 Todos los pilares <span class="sub">auditoría H2 2026 · autoevaluación 2027_01 · seguimiento actual</span></h3></div>
-   <div class="tw" style="border:0;border-radius:0"><table class="tt"><tr><th>Pilar</th><th>Auditoría</th><th>Autoeval.</th><th>Seguimiento</th><th>Meta</th><th>Brecha</th><th>Mandatorias en 5</th><th>PDAs abiertos</th><th>Vencidos</th><th>Sin responsable</th></tr>
+  return `<div class="card" style="padding:0;overflow:hidden;margin-top:12px"><div style="padding:12px 14px 6px"><h3>🏛 Todos los pilares <span class="sub">auditoría H2 2026 · autoevaluación ${AE.mes}${AE.falta ? " ⚠" : ""} · seguimiento actual</span></h3></div>
+   <div class="tw" style="border:0;border-radius:0"><table class="tt"><tr><th>Pilar</th><th>Auditoría</th><th>Autoeval. ${AE.mes || ""}${AE.falta ? " ⚠" : ""}</th><th>Seguimiento</th><th>Meta</th><th>Brecha</th><th>Mandatorias en 5</th><th>PDAs abiertos</th><th>Vencidos</th><th>Sin responsable</th></tr>
    ${S.pilares.map(pl => { const ps = S.puntos.filter(p => p.pilar === pl.id), a = pilarPct(pl.id, p => p.aud), md = ps.filter(p => p.mand);
      const pd = S.pdas.filter(x => QM.get(x.punto)?.pilar === pl.id && x.estado !== "hecho");
      return `<tr class="click" onclick="UI.pil='${pl.id}';go('puntos')"><td><b>${esc(pl.nombre)}</b></td><td><b>${pct(a)}</b></td><td>${pct(pilarPct(pl.id, p => p.auto))}</td><td>${pct(pilarPct(pl.id, rel))}</td><td>${pct(pl.meta)}</td>
@@ -428,7 +454,7 @@ function vPilar(a) {
   const ex = pl.extra || {};
   return `<h2>El Pilar</h2><div class="chips">${pils.map(p => `<button class="chip ${p.id === pid ? "on" : ""}" onclick="go('pilar/${p.id}')">${esc(p.nombre)}</button>`).join("")}</div>
    <div class="tiles">${tilePilar(pid)}<div class="tile"><div class="t">Puntos</div><div class="v">${ps.length}</div><div class="d">${ps.filter(p => p.mand).length} mandatorios · ${ps.filter(p => p.fund).length} fundamentales</div></div>
-     <div class="tile"><div class="t">Autoevaluación</div><div class="v">${pct(pilarPct(pid, p => p.auto))}</div><div class="d">2027_01</div></div></div>
+     ${tileAutoeval(pid)}</div>
    <div class="grid g2"><div class="card ctx"><h3>Qué es y cómo se evalúa</h3>${(pl.intro || []).map(t => `<p>${esc(t)}</p>`).join("") || '<p class="nota">—</p>'}
        <div class="info" style="margin-top:8px">Cada punto vale <b>0, 1, 3 o 5</b> según los requisitos que se cumplen. El % del pilar pondera cada punto por su peso. Los requisitos se verifican por <b>recorrido</b>, <b>documental</b> y <b>entrevistas a la operación</b>.</div></div>
      <div class="card"><h3>Puntos del pilar</h3>${capas.map(c => { const L = ps.filter(p => p.capa === c); if (!L.length) return "";
@@ -465,7 +491,7 @@ function vPunto(id) {
   const p = QM.get(id); if (!p || !rolPunto(p)) return '<div class="warn">No tenés acceso a este punto.</div>';
   const pl = PIL.get(p.pilar), L = S.puntos.filter(x => x.pilar === p.pilar && rolPunto(x)), i = L.indexOf(p);
   const sg = S.seg[p.id] || {}, t = UI.ptab;
-  const est = !(p.regla && !sinRelevar(p)) ? `${p.regla ? `<div class="nota">con lo relevado daría ${calcRegla(p)} · faltan ${sinRelevar(p)} sin relevar</div>` : ""}<select style="width:auto;margin-top:4px" onchange="setEstimado('${p.id}',this.value)"><option value="">= auditoría</option>${[0, 1, 3, 5].map(v => `<option ${sg.estimado === v ? "selected" : ""}>${v}</option>`).join("")}</select>` : `<div class="nota" style="margin-top:4px">calculado con la regla</div>`;
+  const est = !(p.niveles && !sinRelevar(p)) ? `${p.niveles ? `<div class="nota">con lo relevado daría ${calcRegla(p)} · faltan ${sinRelevar(p)} sin relevar</div>` : ""}<select style="width:auto;margin-top:4px" onchange="setEstimado('${p.id}',this.value)"><option value="">= auditoría</option>${[0, 1, 3, 5].map(v => `<option ${sg.estimado === v ? "selected" : ""}>${v}</option>`).join("")}</select>` : `<div class="nota" style="margin-top:4px">calculado con la regla</div>`;
   return `<div class="row" style="justify-content:space-between;margin-bottom:8px"><a href="#puntos" onclick="UI.pil='${p.pilar}'">← ${esc(pl.nombre)}</a>
      <div class="row">${L[i - 1] ? `<a class="btn sm" href="#punto/${L[i - 1].id}">← ${L[i - 1].n}</a>` : ""}${L[i + 1] ? `<a class="btn sm" href="#punto/${L[i + 1].id}">${L[i + 1].n} →</a>` : ""}</div></div>
    <div class="card"><div class="row" style="align-items:flex-start;gap:18px">
@@ -473,7 +499,7 @@ function vPunto(id) {
        <h2 style="margin-top:6px">${esc(pl.nombre)} ${p.n} · ${esc(p.nombre)}</h2>
        <div class="row">Responsables: ${(p.resp || []).map(x => `${av(x, 22)} ${esc(PER(x).nombre)}`).join(" &nbsp; ") || '<span class="nota">sin asignar (lo asigna el admin)</span>'}</div></div>
      <div style="text-align:center"><div class="nota">AUDITORÍA H2</div>${sc(p.aud, "big")}</div>
-     <div style="text-align:center"><div class="nota">AUTOEVAL.</div>${sc(p.auto, "big")}</div>
+     <div style="text-align:center"><div class="nota">AUTOEVAL. ${AE.mes || ""}${AE.falta ? " ⚠" : ""}</div>${sc(p.auto, "big")}</div>
      <div style="text-align:center"><div class="nota">SEGUIMIENTO</div>${sc(rel(p), "big " + (relEsEstimado(p) ? "est" : ""))}<div>${est}</div></div></div>
      ${(p.audTxt || []).length ? `<div class="aud" style="margin-top:12px"><div class="ah">🔎 Lo que dijo el auditor · H2 2026</div><ul class="clean">${p.audTxt.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}</div>
    <div class="tabs2">${[["req", `Requisitos (${p.reqs.length})`], ["pda", `PDAs (${pdasDe(p).filter(x => x.estado !== "hecho").length})`], ["ctx", "Contexto del punto"], ["chk", "Cómo lo verifica el auditor"], ["pts", "Cómo puntúa"], ["nota", "Notas"]].map(([k, l]) => `<button class="${t === k ? "on" : ""}" onclick="UI.ptab='${k}';rr()">${l}</button>`).join("")}</div>
@@ -503,12 +529,22 @@ function ctxHTML(p) {
      ${(p.cons || []).length ? `<h3 style="margin-top:10px">Consideraciones generales</h3>${p.cons.map(x => `<p>${esc(x)}</p>`).join("")}` : ""}</div>
    <div class="card"><h3>Guía de aplicación</h3><ul class="clean">${(p.guia || []).map(x => `<li>${esc(x)}</li>`).join("") || "<li>—</li>"}</ul></div></div>`;
 }
+function nivTxt(p, v, L) {
+  const R = nivReq(p, L), partes = [];
+  if (L.r === "all") partes.push("todos los requisitos cumplidos");
+  else if (R.length) partes.push(`cumplir ${R.join(", ")}`);
+  if (L.falta != null) partes.push(`y que falten como máximo ${L.falta} de los demás`);
+  if (L.min != null) partes.push(`${R.length ? "y " : ""}al menos ${L.min} requisitos cumplidos`);
+  return partes.join(" ") || "—";
+}
 function ptsHTML(p) {
-  const r = p.regla, txt = !r ? "En este pilar el puntaje del seguimiento lo estima el responsable (arriba, “Seguimiento”), mirando la regla y el estado de los requisitos. Si no se carga, se muestra el de la auditoría."
-    : (sinRelevar(p) ? "Mientras haya requisitos sin relevar, el seguimiento muestra lo que estime el responsable (o el de la auditoría). Cuando estén todos relevados, se calcula solo con esta regla. " : "") + (r === "cum" ? `Acumulativo: ${p.reqs[0].id} da 1; con ${p.reqs[1].id} sube a 3; con todos, 5.`
-    : `Llaves: <b>${r[0].map(i => p.reqs[i - 1]?.id).join(", ")}</b> (si falta alguna vale 0). Con las llaves: ninguno faltante = 5; faltan hasta ${r[1]} = 3; faltan ${r[2]} = 1; más = 0.`);
-  return `<div class="grid g2"><div class="card"><h3>Regla de la planilla</h3>${(p.scoring || []).map(x => `<div style="margin-bottom:4px">${esc(x)}</div>`).join("")}</div>
-   <div class="card"><h3>Cómo lo toma este seguimiento</h3><p>${txt}</p><p class="nota">Parcial y Sin relevar cuentan como no cumplidos. No aplica no se cuenta. Peso del punto: ${p.w}.</p></div></div>`;
+  const N = p.niveles, cond = S.seg[p.id]?.cond || {};
+  const filas = N ? ["5", "3", "1"].filter(v => N[v]).map(v => { const L = N[v];
+    return `<tr><td>${sc(+v)}</td><td>${esc(nivTxt(p, v, L))}${L.c ? `<label class="cond"><input type="checkbox" ${cond[v] ? "checked" : ""} onchange="setCond('${p.id}','${v}',this.checked)"> <b>Condición extra:</b> ${esc(L.c)}</label>` : ""}</td></tr>`; }).join("") : "";
+  return `<div class="grid g2"><div class="card"><h3>Regla del handbook</h3>${(p.scoring || []).map(x => `<div style="margin-bottom:4px">${esc(x)}</div>`).join("")}</div>
+   <div class="card"><h3>Cómo lo calcula este seguimiento</h3>${N ? `<table class="tt"><tr><th>Nivel</th><th>Qué hace falta</th></tr>${filas}<tr><td>${sc(0)}</td><td>si no llega a ninguno de los anteriores</td></tr></table>
+     ${Object.values(N).some(L => L.c) ? `<p class="nota" style="margin-top:6px">Las condiciones extra no son requisitos (tendencias, violaciones, casos): tildalas cuando se cumplan.</p>` : ""}
+     <p class="nota">${sinRelevar(p) ? `Faltan ${sinRelevar(p)} requisitos sin relevar: mientras tanto el seguimiento muestra lo que estime el responsable (o el de la auditoría). ` : "Todos relevados: el seguimiento se calcula solo con esta regla. "}Parcial y Sin relevar cuentan como no cumplidos; No aplica cuenta como cumplido. Peso del punto: ${p.w}.</p>` : `<p>Sin regla automática: el puntaje lo estima el responsable.</p>`}</div></div>`;
 }
 
 // ---- escritura de seguimiento
@@ -526,6 +562,7 @@ async function setReq(pid, rid, campos) {
   try { await api.set("seg", pid, {reqs: {[rid]: r}, upd: r.upd, updPor: r.por}); aviso(campos.st ? "Estado: " + STL[campos.st] : "Guardado"); } catch (e) { aviso("No se pudo guardar: " + e.message, "err"); }
   if (campos.st) rr();
 }
+async function setCond(pid, v, on) { const c = {...(S.seg[pid]?.cond || {})}; c[v] = on; await guardarSeg(pid, {cond: c}); render(); }
 async function setEstimado(pid, v) { await guardarSeg(pid, {estimado: v === "" ? null : +v}); }
 
 // ============================================================================ PDAs
@@ -746,9 +783,9 @@ async function setMail(on) { ME.mail = on; try { await api.set("usuarios", ME.ui
 function vAdmin() {
   if (!esAdmin()) return '<div class="warn">Solo para administradores.</div>';
   const t = UI.admin;
-  const tabs = [["usuarios", `Usuarios${S.usuarios.filter(u => u.rol === "pendiente").length ? " (" + S.usuarios.filter(u => u.rol === "pendiente").length + ")" : ""}`], ["organigrama", "Organigrama"], ["asignar", "Asignar puntos"], ["contenido", "Carga de contenido"], ["mail", "Mail y fotos"]];
+  const tabs = [["usuarios", `Usuarios${S.usuarios.filter(u => u.rol === "pendiente").length ? " (" + S.usuarios.filter(u => u.rol === "pendiente").length + ")" : ""}`], ["organigrama", "Organigrama"], ["asignar", "Asignar puntos"], ["contenido", "Carga de contenido"], ["autoeval", "Autoevaluaciones"], ["mail", "Mail y fotos"]];
   return `<h2>ADMIN</h2><div class="tabs2">${tabs.map(([k, l]) => `<button class="${t === k ? "on" : ""}" onclick="UI.admin='${k}';rr()">${l}</button>`).join("")}</div>
-    ${t === "usuarios" ? adUsuarios() : t === "organigrama" ? adOrg() : t === "asignar" ? adAsignar() : t === "contenido" ? adContenido() : adMail()}`;
+    ${t === "usuarios" ? adUsuarios() : t === "organigrama" ? adOrg() : t === "asignar" ? adAsignar() : t === "contenido" ? adContenido() : t === "autoeval" ? adAutoeval() : adMail()}`;
 }
 function adUsuarios() {
   const L = S.usuarios.slice().sort((a, b) => (a.rol === "pendiente" ? 0 : 1) - (b.rol === "pendiente" ? 0 : 1) || a.email.localeCompare(b.email));
@@ -823,6 +860,53 @@ function adContenido() {
    <div class="row" style="margin-top:10px"><input type="file" id="cc-file" accept=".json" style="width:auto"><button class="btn acc" onclick="cargarContenido()">Cargar</button></div>
    <div id="cc-msg" class="nota" style="margin-top:8px"></div>
    <div class="info" style="margin-top:10px">Qué hace: crea o actualiza los 7 pilares y sus ${S.puntos.length || "≈167"} puntos. <b>No toca</b> los estados de requisitos ya cargados, los PDAs, las rutinas existentes ni sus registros. Los estados iniciales del Almacén (según la auditoría) y las rutinas iniciales se cargan solo si todavía no existen.</div></div>`;
+}
+function adAutoeval() {
+  const meses = Object.keys(S.ae || {}).sort().reverse();
+  return `<div class="card"><h3>Autoevaluaciones mensuales <span class="sub">se usa la del mes en curso; si falta, la última con alerta</span></h3>
+   <div class="${AE.falta ? "warn" : "info"}">Mes en curso: <b>${AE.actual}</b> · se está mostrando: <b>${AE.mes}</b>${AE.falta ? " (falta subir la de este mes)" : ""}.</div>
+   <div class="nota" style="margin:8px 0">Se leen solas todos los días a las 07:17 desde la carpeta del Drive (GitHub → Actions → “Autoevaluaciones desde Drive”). El nombre del archivo tiene que tener el mes: <b>2026_12</b>, 2027_01… También podés subir una a mano acá.</div>
+   <div class="tw"><table class="tt"><tr><th>Mes</th><th>Archivo</th><th>Origen</th><th>Cargado</th>${S.pilares.map(p => `<th>${esc(p.nombre)}</th>`).join("")}<th></th></tr>
+   ${meses.map(k => { const d = S.ae[k]; return `<tr><td><b>${k}</b>${k === AE.mes ? ' <span class="tag">en uso</span>' : ""}</td><td>${esc(d.archivo || "")}</td><td>${esc(d.origen || "")}</td><td class="nota">${fTS(d.cargado)}</td>${S.pilares.map(p => `<td>${d.pilares?.[p.id] == null ? "—" : pct(d.pilares[p.id])}</td>`).join("")}<td><button class="btn sm danger" onclick="borrarAutoeval('${k}')">Quitar</button></td></tr>`; }).join("") || `<tr><td colspan="${5 + S.pilares.length}" class="empty">Todavía no hay ninguna cargada. Mientras tanto se muestra la del contenido inicial (2027_01).</td></tr>`}</table></div>
+   <div class="row" style="margin-top:10px"><input type="file" id="ae-file" accept=".xlsx,.xlsm" style="width:auto"><input type="text" id="ae-mes" placeholder="mes (2026_12)" style="width:130px"><button class="btn acc" onclick="subirAutoeval()">Subir</button></div>
+   <div id="ae-msg" class="nota" style="margin-top:6px"></div></div>`;
+}
+async function libXLSX() { if (!window.XLSX) await new Promise((ok, mal) => { const sc = document.createElement("script"); sc.src = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"; sc.onload = ok; sc.onerror = () => mal(new Error("No se pudo cargar el lector de Excel")); document.head.appendChild(sc); }); return window.XLSX; }
+function leerAutoeval(wb, XLSX) {   // mismo criterio que scripts/autoeval.mjs
+  const HOJAS = {seguridad: "SEG", gente: "GEN", "gestión": "GES", gestion: "GES", entrega: "ENT", flota: "FLO", "almacén": "ALM", almacen: "ALM", planeamiento: "PLA"};
+  const num = v => { if (typeof v === "number") return v; const n = parseFloat(String(v ?? "").replace(",", ".")); return isNaN(n) ? null : n; };
+  const puntos = {}, pilares = {};
+  for (const name of wb.SheetNames) {
+    const pid = HOJAS[name.trim().toLowerCase()]; if (!pid) continue;
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], {header: 1, raw: true, defval: null}), loc = {};
+    for (const r of rows.slice(1)) {
+      const m = String(r[2] ?? "").trim().match(/^(\d{1,2})\s*[.,]\s*(\d{1,2})$/); if (!m || !r[3]) continue;
+      let s = null; for (const i of [11, 14, 12, 15]) { const v = num(r[i]); if (v != null && [0, 1, 3, 5].includes(v)) { s = v; break; } }
+      loc[`${pid}-${+m[1]}.${+m[2]}`] = {s, w: num(r[5]) || 1};
+    }
+    const vals = Object.values(loc); if (!vals.length || vals.every(x => !x.s)) continue;
+    let n = 0, d = 0; for (const [k, x] of Object.entries(loc)) { puntos[k] = x.s; if (x.s != null) { n += x.s * x.w; d += 5 * x.w; } }
+    pilares[pid] = d ? n / d : null;
+  }
+  return {puntos, pilares};
+}
+async function subirAutoeval() {
+  const f = $("#ae-file").files[0]; if (!f) return aviso("Elegí el archivo", "warn");
+  const m = ($("#ae-mes").value.trim() || f.name).match(/(20\d\d)\s*[_.\- ]\s*(0[1-9]|1[0-2])(?!\d)/);
+  if (!m) return aviso("No encuentro el mes: escribilo (ej. 2026_12)", "warn");
+  const k = `${m[1]}_${m[2]}`;
+  try {
+    const X = await libXLSX(), r = leerAutoeval(X.read(await f.arrayBuffer(), {type: "array"}), X);
+    if (!Object.keys(r.puntos).length) return aviso("El archivo no tiene el formato de la autoevaluación", "err");
+    const d = {archivo: f.name, origen: "manual", cargado: new Date().toISOString(), ...r};
+    await api.set("config", "autoeval", {meses: {[k]: d}});
+    S.ae[k] = d; indexar(); aviso(`Autoevaluación ${k} cargada (${Object.keys(r.puntos).length} puntos)`); rr();
+  } catch (e) { aviso("No se pudo: " + e.message, "err"); }
+}
+async function borrarAutoeval(k) {
+  if (!confirm(`¿Quitar la autoevaluación ${k}?`)) return;
+  const resto = {...S.ae}; delete resto[k];
+  try { await api.set("config", "autoeval", {meses: resto}, false); S.ae = resto; indexar(); aviso("Quitada"); rr(); } catch (e) { aviso("No se pudo: " + e.message, "err"); }
 }
 async function cargarContenido() {
   const f = $("#cc-file").files[0]; if (!f) return aviso("Elegí el archivo", "warn");
