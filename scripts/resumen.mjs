@@ -16,7 +16,8 @@ import fs from "node:fs";
 const ARGS = process.argv.slice(2);
 const DEMO = ARGS.includes("--demo") ? ARGS[ARGS.indexOf("--demo") + 1] : null;
 const FORZAR = process.env.FORZAR === "true";
-const PRUEBA = process.env.PRUEBA === "true";
+const SOLO = (process.env.SOLO || "").trim().toLowerCase();       // mandar solo a esta persona (mail o parte del nombre), de verdad
+const PRUEBA = process.env.PRUEBA === "true" && !SOLO;
 const APP_URL = process.env.APP_URL || "";
 const DIAS = 14;
 
@@ -141,7 +142,7 @@ function mailPara(u, D, X, ant, desde, hasta) {
 async function main() {
   const D = DEMO ? leerDemo(DEMO) : await leerFirebase();
   const hasta = hoyAR(), desde = dAdd(hasta, -DIAS);
-  if (!DEMO && !FORZAR && !PRUEBA) {
+  if (!DEMO && !FORZAR && !PRUEBA && !SOLO) {
     if (D.cfg.mailActivo === false) return console.log("Envío desactivado en ADMIN → Mail.");
     if (D.cfg.ultimoEnvio && D.cfg.ultimoEnvio.slice(0, 10) > dAdd(hasta, -13)) return console.log(`Último envío ${D.cfg.ultimoEnvio}: todavía no pasaron 2 semanas. Nada que hacer.`);
   }
@@ -156,9 +157,15 @@ async function main() {
 
   const destinos = D.usuarios.filter(u => ["usuario", "direccion", "admin"].includes(u.rol) && u.mail !== false && (u.personaId || ["direccion", "admin"].includes(u.rol)));
   const mails = [];
-  for (const u of destinos) { const m = mailPara(u, D, X, ant, desde, hasta); if (m) mails.push({to: u.email, ...m}); }
+  for (const u of destinos) { const m = mailPara(u, D, X, ant, desde, hasta); if (m) mails.push({to: u.email, nombre: X.PM.get(u.personaId)?.nombre || u.nombre || "", ...m}); }
   const cc = (D.cfg.mailCC || []).filter(Boolean);
   if (cc.length) { const m = mailPara({rol: "direccion", email: cc[0], personaId: null}, D, X, ant, desde, hasta); for (const to of cc) mails.push({to, ...m}); }
+  if (SOLO) {
+    const sel = mails.filter(m => m.to.toLowerCase().includes(SOLO) || (m.nombre || "").toLowerCase().includes(SOLO));
+    if (!sel.length) return console.log(`No encontré a "${SOLO}" entre los usuarios habilitados: ${mails.map(m => `${m.nombre || "?"} <${m.to}>`).join(", ")}`);
+    mails.splice(0, mails.length, ...sel);
+    console.log(`SOLO: se manda de verdad solo a ${sel.map(m => `${m.nombre} <${m.to}>`).join(", ")}`);
+  }
   console.log(`${mails.length} mails para armar (${desde} → ${hasta}).`);
 
   if (DEMO) {
@@ -175,7 +182,7 @@ async function main() {
     catch (e) { console.error("No se pudo mandar a", m.to, e.message); }
   }
   await D.db.doc(`snapshots/${hasta}`).set(foto);
-  if (!PRUEBA) await D.db.doc("config/general").set({ultimoEnvio: new Date().toISOString(), ultimoEnvioN: ok}, {merge: true});
+  if (!PRUEBA && !SOLO) await D.db.doc("config/general").set({ultimoEnvio: new Date().toISOString(), ultimoEnvioN: ok}, {merge: true});
   console.log(`Listo: ${ok} de ${mails.length} mails enviados.`);
 }
 main().catch(e => { console.error(e); process.exit(1); });
