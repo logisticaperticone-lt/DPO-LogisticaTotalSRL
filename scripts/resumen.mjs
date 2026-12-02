@@ -54,21 +54,26 @@ function leerDemo(f) {
 
 // ---------------------------------------------------------------- cálculo (mismo criterio que la página)
 function armar(D) {
-  D.puntos.forEach(p => { if (p.regla && p.regla !== "cum" && !Array.isArray(p.regla)) p.regla = [p.regla.base, p.regla.m3, p.regla.m1]; });
   const PM = new Map(D.personas.map(p => [p.id, p])), PIL = new Map(D.pilares.map(p => [p.id, p]));
   const SEG = Object.fromEntries(D.seg.map(s => [s.id, s]));
   const hijos = id => D.personas.filter(p => p.reportaA === id).map(p => p.id);
   const desc = id => { const o = new Set(), q = [...hijos(id)]; while (q.length) { const x = q.shift(); if (o.has(x)) continue; o.add(x); q.push(...hijos(x)); } return o; };
   const st = (p, r) => SEG[p.id]?.reqs?.[r]?.st || "na";
   const sinRel = p => p.reqs.filter(r => st(p, r.id) === "na").length;
-  const calc = p => {
-    const met = id => ["ok", "nap"].includes(st(p, id)), R = p.reqs.map(r => r.id);
-    if (p.regla === "cum") return !met(R[0]) ? 0 : !met(R[1]) ? 1 : R.every(met) ? 5 : 3;
-    const [b, m3, m1] = p.regla, B = b.map(i => R[i - 1]); if (!B.every(met)) return 0;
-    const miss = R.filter(id => !B.includes(id) && st(p, id) !== "nap" && !met(id)).length;
-    return miss === 0 ? 5 : miss <= m3 ? 3 : miss <= m1 ? 1 : 0;
+  const calc = p => {   // regla propia de cada punto (niveles 5/3/1)
+    const met = id => ["ok", "nap"].includes(st(p, id)), R = p.reqs.map(r => r.id), N = p.niveles || {}, cond = SEG[p.id]?.cond || {};
+    for (const v of ["5", "3", "1"]) {
+      const L = N[v]; if (!L) continue;
+      const req = L.r === "all" ? R : (L.r || []).map(i => R[i - 1]).filter(Boolean);
+      if (!req.every(met)) continue;
+      if (L.falta != null && R.filter(id => !req.includes(id) && !met(id)).length > L.falta) continue;
+      if (L.min != null && R.filter(met).length < L.min) continue;
+      if (L.c && !cond[v]) continue;
+      return +v;
+    }
+    return 0;
   };
-  const rel = p => { if (p.regla && !sinRel(p)) return calc(p); const e = SEG[p.id]?.estimado; return e == null ? p.aud : e; };
+  const rel = p => { if (p.niveles && !sinRel(p)) return calc(p); const e = SEG[p.id]?.estimado; return e == null ? p.aud : e; };
   const pilPct = (pid, fn) => { let n = 0, d = 0; for (const p of D.puntos) { if (p.pilar !== pid) continue; const v = fn(p); if (v == null) continue; n += v * (p.w || 1); d += 5 * (p.w || 1); } return d ? n / d : null; };
   const abiertos = p => p.reqs.filter(r => !["ok", "nap"].includes(st(p, r.id))).length;
   const rEstado = r => { if (!r.ultima) return "none"; const nx = dAdd(r.ultima, FREQ[r.freq] || 30); return nx < hoyAR() ? "over" : "ok"; };
