@@ -259,6 +259,8 @@ async function cargarTodo() {
 const cmpN = (a, b) => { const [x1, y1] = a.split(".").map(Number), [x2, y2] = b.split(".").map(Number); return x1 - x2 || y1 - y2; };
 const PILORD = id => (S.pilares.find(p => p.id === id) || {orden: 99}).orden;
 function indexar() {
+  S.puntos.forEach(p => { if (p.regla && p.regla !== "cum" && !Array.isArray(p.regla)) p.regla = [p.regla.base, p.regla.m3, p.regla.m1]; });
+  S.pilares.forEach(pl => { const c = pl.extra && pl.extra.consejos; if (c) pl.extra.consejos = c.map(x => Array.isArray(x) ? x : [x.t, x.d]); });
   PM = new Map(S.personas.map(p => [p.id, p])); QM = new Map(S.puntos.map(p => [p.id, p])); PIL = new Map(S.pilares.map(p => [p.id, p]));
   calcularAlcance();
 }
