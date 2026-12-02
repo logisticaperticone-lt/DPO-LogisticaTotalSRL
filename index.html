@@ -52,11 +52,12 @@ table.tt{border-collapse:separate;border-spacing:0;width:100%}
 .tt td{padding:6px 10px;border-bottom:1px solid #f0f0f0;vertical-align:top}
 .tt tr:hover td{background:var(--hover)}
 .tile.alerta{border-color:#f59e0b;background:#fffbeb}.tile.alerta .d{color:#b45309;font-weight:700}
+.hist{margin-top:5px}.hent{border-left:3px solid #f97316;background:#fff7ed;padding:4px 8px;margin:4px 0;border-radius:0 6px 6px 0;font-size:12.5px}.hent.auto{border-left-color:#94a3b8;background:#f1f5f9}
 label.cond{display:block;margin-top:5px;padding:5px 8px;background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;font-size:12px;cursor:pointer}
 .tt tr.click{cursor:pointer}
 .tt tr.grp td{background:#eef0f3;font-weight:700}
 .tt tr.grp2 td{background:#fff4ea;font-weight:700;color:#7a3e0a}
-.tt tr.tachado td{text-decoration:line-through;opacity:.55}
+.tt tr.tachado td{opacity:.6}.tachado td:not(:first-child),.tachado .ptxt{text-decoration:line-through}
 input[type=text],input[type=date],input[type=email],input[type=password],input[type=search],select,textarea{border:1px solid #d5d9e0;border-radius:6px;padding:5px 8px;background:#fff;color:var(--ink);width:100%}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px rgba(240,127,29,.2)}
 textarea{min-height:52px;resize:vertical}
@@ -577,15 +578,60 @@ function puedeEditar(x) { return esDir() || x.creadoPor === ME.uid || (x.resp ||
 function pdaFila(x, conReq) {
   const ed = UI.editPda === x.id, ok = puedeEditar(x);
   if (ed) return `<tr><td colspan="${conReq ? 6 : 5}"><div class="grid" style="grid-template-columns:2fr 1fr 1fr 1fr;gap:8px">
-      <div><label class="f">Plan de acción</label><textarea id="e-txt">${esc(x.txt)}</textarea><label class="f" style="margin-top:4px">Comentario / avance</label><textarea id="e-com">${esc(x.comentario || "")}</textarea></div>
+      <div><label class="f">Plan de acción</label><textarea id="e-txt">${esc(x.txt)}</textarea></div>
       <div><label class="f">Responsable</label>${selPersona("e-resp", (x.resp || [])[0])}</div><div><label class="f">Fecha</label><input type="date" id="e-fecha" value="${x.fecha || ""}"></div>
       <div><label class="f">Estado</label><select id="e-est">${Object.entries(EST_PDA).map(([k, l]) => `<option value="${k}" ${x.estado === k ? "selected" : ""}>${l}</option>`).join("")}</select>
         <div class="row" style="margin-top:8px"><button class="btn prim sm" onclick="guardarPda('${x.id}')">Guardar</button><button class="btn sm" onclick="UI.editPda=null;rr()">Cancelar</button></div></div></div></td></tr>`;
-  return `<tr class="${x.estado === "hecho" ? "tachado" : ""}"><td>${esc(x.txt)}${x.comentario ? `<div class="nota">💬 ${esc(x.comentario)}</div>` : ""}<div class="nota">${esc(x.creadoPorNombre || "")} · ${fTS(x.creado)}${x.modPor ? ` · editó ${esc(x.modPor)} ${fTS(x.mod)}` : ""}</div></td>
+  return `<tr class="${x.estado === "hecho" ? "tachado" : ""}"><td><span class="ptxt">${esc(x.txt)}</span><div class="nota">${esc(x.creadoPorNombre || "")} · ${fTS(x.creado)}${x.modPor ? ` · editó ${esc(x.modPor)} ${fTS(x.mod)}` : ""}</div>${pdaHist(x, ok)}</td>
     ${conReq ? `<td>${esc(x.req || "—")}</td>` : ""}<td>${(x.resp || []).map(r => esc(PER(r).nombre)).join(", ")}</td><td class="${pdaVencido(x) ? "over" : ""}">${fD(x.fecha)}</td>
     <td><span class="st ${x.estado === "hecho" ? "ok" : x.estado === "curso" ? "par" : "na"}">${EST_PDA[x.estado] || x.estado}</span></td>
     <td style="white-space:nowrap">${ok ? `${x.estado !== "hecho" ? `<button class="btn sm acc" onclick="pdaHecho('${x.id}')">✓</button> ` : ""}<button class="btn sm" onclick="UI.editPda='${x.id}';rr()">✎</button> <button class="btn sm danger" onclick="borrarPda('${x.id}')">✕</button>` : ""}</td></tr>`;
 }
+// ---- historial de avances de cada PDA (no se pisan: cada carga es una entrada nueva)
+function histDe(x) {
+  const h = (x.hist || []).slice();
+  if (x.comentario && !h.some(e => e.id === "legacy")) h.unshift({id: "legacy", txt: x.comentario, porNombre: x.modPor || x.creadoPorNombre || "", fecha: x.mod || x.creado});
+  return h.sort((a, b) => (b.fecha || "").localeCompare(a.fecha || ""));
+}
+function pdaHist(x, ok) {
+  const h = histDe(x), abierto = UI.histPda === x.id, ult = h.find(e => !e.auto) || h[0];
+  const ent = e => UI.editHist === x.id + "|" + e.id
+    ? `<div class="hent"><textarea id="eh-txt" rows="2">${esc(e.txt)}</textarea><div class="row" style="margin-top:4px"><button class="btn sm prim" onclick="guardarAvance('${x.id}','${e.id}')">Guardar</button><button class="btn sm" onclick="UI.editHist=null;rr()">Cancelar</button></div></div>`
+    : `<div class="hent${e.auto ? " auto" : ""}"><div>${e.auto ? "🔄 " : "💬 "}${esc(e.txt)}</div><div class="nota">${esc(e.porNombre || "")} · ${fTS(e.fecha)}${e.mod ? ` · editado ${fTS(e.mod)}` : ""}
+        ${!e.auto && e.id !== "legacy" && (e.por === ME.uid || esDir()) ? ` · <a href="#" onclick="UI.editHist='${x.id}|${e.id}';rr();return false">editar</a> · <a href="#" onclick="borrarAvance('${x.id}','${e.id}');return false">borrar</a>` : ""}</div></div>`;
+  return `<div class="hist">
+    ${!abierto && ult ? ent(ult) : ""}
+    ${h.length > 1 || (h.length && abierto) ? `<a href="#" class="nota" onclick="UI.histPda=${abierto ? "null" : `'${x.id}'`};rr();return false">${abierto ? "▲ ocultar historial" : `▼ ver historial (${h.length})`}</a>` : ""}
+    ${abierto ? h.map(ent).join("") : ""}
+    ${ok ? `<div class="row" style="margin-top:4px;gap:4px"><input type="text" id="av-${x.id}" placeholder="Sumar un avance o comentario…" style="flex:1;min-width:160px" onkeydown="if(event.key==='Enter')sumarAvance('${x.id}')"><button class="btn sm acc" onclick="sumarAvance('${x.id}')">+ Avance</button></div>` : ""}
+  </div>`;
+}
+const nuevoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+async function grabarHist(x, hist, extra = {}) {
+  const c = {hist, ...extra};
+  if (x.comentario && !hist.some(e => e.id === "legacy") && !extra.sinLegacy) { c.hist = [{id: "legacy", txt: x.comentario, porNombre: x.modPor || x.creadoPorNombre || "", fecha: x.mod || x.creado}, ...hist]; c.comentario = ""; }
+  delete c.sinLegacy;
+  await api.set("pdas", x.id, c); Object.assign(x, c);
+}
+async function sumarAvance(id) {
+  const x = S.pdas.find(z => z.id === id), inp = $(`#av-${CSS.escape(id)}`), txt = inp.value.trim(); if (!txt) return aviso("Escribí el avance", "warn");
+  try { await grabarHist(x, [...(x.hist || []), {id: nuevoId(), txt, por: ME.uid, porNombre: quien(), fecha: new Date().toISOString()}]); aviso("Avance agregado"); } catch (e) { aviso("No se pudo guardar: " + e.message, "err"); }
+  rr();
+}
+async function guardarAvance(id, eid) {
+  const x = S.pdas.find(z => z.id === id), txt = $("#eh-txt").value.trim(); if (!txt) return aviso("No puede quedar vacío", "warn");
+  const hist = (x.hist || []).map(e => e.id === eid ? {...e, txt, mod: new Date().toISOString()} : e);
+  try { await grabarHist(x, hist); UI.editHist = null; aviso("Guardado"); } catch (e) { aviso("No se pudo guardar: " + e.message, "err"); }
+  rr();
+}
+async function borrarAvance(id, eid) {
+  if (!confirm("¿Borrar este avance?")) return;
+  const x = S.pdas.find(z => z.id === id);
+  try { await grabarHist(x, (x.hist || []).filter(e => e.id !== eid)); aviso("Borrado"); } catch (e) { aviso("No se pudo: " + e.message, "err"); }
+  rr();
+}
+const histEstado = (x, est) => ({id: nuevoId(), auto: true, txt: `Estado: ${EST_PDA[x.estado] || x.estado} → ${EST_PDA[est] || est}`, por: ME.uid, porNombre: quien(), fecha: new Date().toISOString()});
+
 function selPersona(id, val, todas = true) {
   const L = todas ? S.personas : S.personas.filter(p => personasAlcance().has(p.id));
   const areas = [...new Set(L.map(p => p.area))];
@@ -603,7 +649,7 @@ async function nuevoPda(pid, rid) {
   const k = pid + rid, txt = $(`#n-txt-${CSS.escape(k)}`).value.trim(); if (!txt) return aviso("Escribí el plan de acción", "warn");
   const p = QM.get(pid);
   const resp = [$(`#n-resp-${CSS.escape(k)}`).value];
-  const d = {punto: pid, pilar: p.pilar, req: rid || "", txt, resp, cadena: cadenaDe(resp), fecha: $(`#n-fecha-${CSS.escape(k)}`).value || "", estado: "abierto", comentario: "",
+  const d = {punto: pid, pilar: p.pilar, req: rid || "", txt, resp, cadena: cadenaDe(resp), fecha: $(`#n-fecha-${CSS.escape(k)}`).value || "", estado: "abierto", hist: [],
              creadoPor: ME.uid, creadoPorNombre: quien(), creado: new Date().toISOString()};
   try { const id = await api.add("pdas", d); S.pdas.push({id, ...d}); aviso("Plan de acción agregado"); } catch (e) { aviso("No se pudo guardar: " + e.message, "err"); }
   rr();
@@ -611,11 +657,13 @@ async function nuevoPda(pid, rid) {
 async function guardarPda(id) {
   const x = S.pdas.find(z => z.id === id);
   const resp = [$("#e-resp").value];
-  const c = {txt: $("#e-txt").value.trim(), comentario: $("#e-com").value.trim(), resp, cadena: [...new Set([...cadenaDe(resp), ...(x.cadena || [])])], fecha: $("#e-fecha").value, estado: $("#e-est").value, mod: new Date().toISOString(), modPor: quien()};
+  const est = $("#e-est").value;
+  const c = {txt: $("#e-txt").value.trim(), resp, cadena: [...new Set([...cadenaDe(resp), ...(x.cadena || [])])], fecha: $("#e-fecha").value, estado: est, mod: new Date().toISOString(), modPor: quien()};
+  if (est !== x.estado) c.hist = [...(x.hist || []), histEstado(x, est)];
   try { await api.set("pdas", id, c); Object.assign(x, c); UI.editPda = null; aviso("Guardado"); } catch (e) { aviso("No se pudo guardar: " + e.message, "err"); }
   rr();
 }
-async function pdaHecho(id) { const x = S.pdas.find(z => z.id === id); const c = {estado: "hecho", cerrado: hoy(), mod: new Date().toISOString(), modPor: quien()};
+async function pdaHecho(id) { const x = S.pdas.find(z => z.id === id); const c = {estado: "hecho", cerrado: hoy(), mod: new Date().toISOString(), modPor: quien(), hist: [...(x.hist || []), histEstado(x, "hecho")]};
   try { await api.set("pdas", id, c); Object.assign(x, c); aviso("PDA cerrado ✓"); } catch (e) { aviso("No se pudo: " + e.message, "err"); } rr(); }
 async function borrarPda(id) { if (!confirm("¿Borrar este plan de acción?")) return;
   try { await api.del("pdas", id); S.pdas = S.pdas.filter(z => z.id !== id); aviso("Borrado"); } catch (e) { aviso("No se pudo borrar: " + e.message, "err"); } rr(); }
