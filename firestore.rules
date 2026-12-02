@@ -1,0 +1,73 @@
+rules_version = '2';
+// Reglas de seguridad del Seguimiento DPO.
+// Se pegan en Firebase > Firestore Database > Reglas > Publicar.
+// ADMIN INICIAL: ivojorgevich1932001@gmail.com (el mismo que en index.html).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function logueado() { return request.auth != null; }
+    function mail() { return request.auth.token.email.lower(); }
+    function adminInicial() { return logueado() && mail() in ['ivojorgevich1932001@gmail.com']; }
+    function existeYo() { return exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)); }
+    function yo() { return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data; }
+    function rol() { return existeYo() ? yo().rol : 'ninguno'; }
+    function esAdmin() { return adminInicial() || (logueado() && rol() == 'admin'); }
+    function esDir() { return esAdmin() || (logueado() && rol() == 'direccion'); }
+    function aprobado() { return esDir() || (logueado() && rol() == 'usuario'); }
+    function miPersona() { return existeYo() ? yo().personaId : null; }
+    function soloCambia(campos) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(campos); }
+
+    // Usuarios: cada uno crea el suyo como "pendiente"; el admin asigna persona y rol.
+    match /usuarios/{uid} {
+      allow read: if logueado() && (request.auth.uid == uid || esAdmin());
+      allow create: if logueado() && request.auth.uid == uid
+                    && request.resource.data.email == mail()
+                    && request.resource.data.personaId == null
+                    && (request.resource.data.rol == 'pendiente' || (adminInicial() && request.resource.data.rol == 'admin'));
+      allow update: if esAdmin() || (request.auth.uid == uid && soloCambia(['ultimoAcceso', 'mail', 'nombre']));
+      allow delete: if esAdmin();
+    }
+
+    // Organigrama: lo edita el admin; cada persona puede cambiar solo a quién acompaña.
+    match /personas/{pid} {
+      allow read: if aprobado();
+      allow create, delete: if esAdmin();
+      allow update: if esAdmin() || (aprobado() && pid == miPersona() && soloCambia(['acompana']));
+    }
+
+    // Contenido (pilares, puntos, responsables): solo el admin.
+    match /pilares/{x} { allow read: if aprobado(); allow write: if esAdmin(); }
+    match /puntos/{x}  { allow read: if aprobado(); allow write: if esAdmin(); }
+
+    // Estado de los requisitos, evidencia, notas y puntaje estimado.
+    match /seg/{x} {
+      allow read, create, update: if aprobado();
+      allow delete: if esAdmin();
+    }
+
+    // Planes de acción: los edita quien lo creó, el responsable, sus jefes (cadena) o Dirección.
+    match /pdas/{x} {
+      allow read: if aprobado();
+      allow create: if aprobado() && request.resource.data.creadoPor == request.auth.uid;
+      allow update, delete: if esDir() || (aprobado() && (resource.data.creadoPor == request.auth.uid
+                                                          || miPersona() in resource.data.resp
+                                                          || miPersona() in resource.data.get('cadena', [])));
+    }
+
+    // Rutinas y sus registros.
+    match /rutinas/{r} {
+      allow read: if aprobado();
+      allow create: if aprobado() && request.resource.data.creadoPor == request.auth.uid;
+      allow update: if esDir() || resource.data.creadoPor == request.auth.uid || (aprobado() && soloCambia(['ultima', 'n']));
+      allow delete: if esDir() || (aprobado() && resource.data.creadoPor == request.auth.uid);
+      match /registros/{g} {
+        allow read: if aprobado();
+        allow create: if aprobado() && request.resource.data.por == request.auth.uid;
+        allow update, delete: if esDir() || (aprobado() && resource.data.por == request.auth.uid);
+      }
+    }
+
+    match /snapshots/{x} { allow read: if aprobado(); allow write: if esAdmin(); }
+    match /config/{x}    { allow read: if aprobado(); allow write: if esAdmin(); }
+  }
+}
