@@ -54,6 +54,7 @@ function leerDemo(f) {
 
 // ---------------------------------------------------------------- cálculo (mismo criterio que la página)
 function armar(D) {
+  D.puntos.forEach(p => { if (p.regla && p.regla !== "cum" && !Array.isArray(p.regla)) p.regla = [p.regla.base, p.regla.m3, p.regla.m1]; });
   const PM = new Map(D.personas.map(p => [p.id, p])), PIL = new Map(D.pilares.map(p => [p.id, p]));
   const SEG = Object.fromEntries(D.seg.map(s => [s.id, s]));
   const hijos = id => D.personas.filter(p => p.reportaA === id).map(p => p.id);
