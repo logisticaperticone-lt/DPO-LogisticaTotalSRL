@@ -1,0 +1,29 @@
+name: Autoevaluaciones desde Drive
+
+on:
+  schedule:
+    - cron: "17 10 * * *"   # todos los días 07:17 (Argentina)
+  workflow_dispatch:
+    inputs:
+      forzar:
+        description: "Volver a leer todos los archivos aunque no hayan cambiado"
+        type: boolean
+        default: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: scripts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install
+      - run: node autoeval.mjs
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+          DRIVE_FOLDER: ${{ vars.DRIVE_FOLDER }}
+          FORZAR: ${{ inputs.forzar }}
