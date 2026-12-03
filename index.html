@@ -217,14 +217,17 @@ const api = {
     await FB.fs.deleteDoc(FB.fs.doc(FB.db, ...col.split("/"), id));
   },
   async lote(ops) {   // [{op:'set'|'del', col, id, data}]
-    if (DEMO) { for (const o of ops) o.op === "del" ? demo.del(o.col, o.id) : demo.set(o.col, o.id, o.data, false); return; }
+    if (DEMO) { for (const o of ops) o.op === "del" ? demo.del(o.col, o.id) : demo.set(o.col, o.id, o.data, !!o.merge); return; }
     for (let i = 0; i < ops.length; i += 200) {
       const b = FB.fs.writeBatch(FB.db);
-      for (const o of ops.slice(i, i + 200)) { const r = FB.fs.doc(FB.db, ...o.col.split("/"), o.id); o.op === "del" ? b.delete(r) : b.set(r, o.data); }
+      for (const o of ops.slice(i, i + 200)) { const r = FB.fs.doc(FB.db, ...o.col.split("/"), o.id); o.op === "del" ? b.delete(r) : o.merge ? b.set(r, o.data, {merge: true}) : b.set(r, o.data); }
       await b.commit();
     }
   },
 };
+// fusión como Firestore con merge: los mapas se combinan, las listas y valores se reemplazan
+const esMapa = v => v && typeof v === "object" && !Array.isArray(v);
+const fusionar = (a, b) => { const r = {...a}; for (const [k, v] of Object.entries(b)) r[k] = esMapa(v) && esMapa(a[k]) ? fusionar(a[k], v) : v; return r; };
 // ---- almacenamiento DEMO (localStorage)
 const demo = {
   k: "dpo_demo_v1", db: null,
@@ -233,7 +236,7 @@ const demo = {
   c(col) { const d = this.load(); return d[col] || (d[col] = {}); },
   get(col, id) { const x = this.c(col)[id]; return x ? {id, ...structuredClone(x)} : null; },
   list(col) { return Object.entries(this.c(col)).map(([id, v]) => ({id, ...structuredClone(v)})); },
-  set(col, id, data, merge) { const c = this.c(col); c[id] = merge && c[id] ? {...c[id], ...structuredClone(data)} : structuredClone(data); this.save(); },
+  set(col, id, data, merge) { const c = this.c(col); c[id] = merge && c[id] ? fusionar(c[id], structuredClone(data)) : structuredClone(data); this.save(); },
   add(col, data) { const id = uid6(); this.set(col, id, data, false); return id; },
   del(col, id) { delete this.c(col)[id]; this.save(); },
 };
@@ -513,12 +516,12 @@ function reqsHTML(p) {
     const g = ganancia(p, r.id), pd = S.pdas.filter(x => x.punto === p.id && x.req === r.id);
     return `<div class="req ${st}"><div class="hd" onclick="if(event.target.closest('.seg'))return;UI.open['${p.id}${r.id}']=!UI.open['${p.id}${r.id}'];rr()">
       <div class="id">${r.id}</div><div style="flex:1"><div>${esc(r.txt)}</div>
-        ${r.audNote && !r.audDed ? `<div class="nota" style="color:var(--accent-dark);margin-top:2px">🔎 ${esc(r.audNote)}</div>` : ""}
+        ${r.audNote && !r.audDed ? `<div class="nota" style="color:var(--accent-dark);margin-top:2px">🔎 ${esc(r.audNote)}${r.audAuto ? ' <span style="color:var(--muted)" title="Comentario del auditor sobre el punto, asignado a este requisito por tema. Revisalo.">· asignado por tema</span>' : ""}</div>` : ""}
         <div class="row nota" style="gap:6px;margin-top:3px">${esLlave(p, r.id) ? '<span class="tag k" title="Si no se cumple, el punto no puede pasar de 0">Llave</span>' : ""}${s.inf ? '<span class="tag i" title="Estado que marcó la auditoría. Confirmalo.">auditoría</span>' : ""}
           ${g ? `<span class="pill okc">Si lo cerrás: ${calcRegla(p)} → ${calcRegla(p) + g}</span>` : ""}${pd.length ? `<span>📋 ${pd.filter(x => x.estado !== "hecho").length} PDA abiertos</span>` : ""}${s.ev ? "<span>📎 evidencia</span>" : ""}${s.por ? `<span>· ${esc(s.por)} ${fTS(s.upd)}</span>` : ""}</div></div>
       <div class="seg est">${["ok", "par", "no", "na", "nap"].map(k => `<button class="${k} ${st === k ? "on" : ""}" onclick="setReq('${p.id}','${r.id}',{st:'${k}',inf:false})">${STL[k]}</button>`).join("")}</div></div>
       ${open ? `<div class="bd">
-        ${r.audNote ? `<div class="aud" style="margin-bottom:8px"><div class="ah">Auditor H2 2026 → ${STL[r.audSt] || ""}${r.audDed ? " (deducido de la regla de puntaje)" : ""}</div>${esc(r.audNote)}</div>` : ""}
+        ${r.audNote ? `<div class="aud" style="margin-bottom:8px"><div class="ah">Auditor H2 2026${r.audSt ? " → " + STL[r.audSt] : ""}${r.audDed ? " (deducido de la regla de puntaje)" : ""}${r.audAuto && !r.audDed ? " · comentario del punto asignado por tema" : ""}</div>${esc(r.audNote)}</div>` : ""}
         ${r.pp ? `<div class="info" style="margin-bottom:8px"><b>Qué mira el auditor:</b> ${esc(r.pp)}</div>` : ""}
         <div class="grid g2"><div><label class="f">Evidencia que tenemos</label><textarea onchange="setReq('${p.id}','${r.id}',{ev:this.value})">${esc(s.ev || "")}</textarea>
             <label class="f" style="margin-top:6px">Link o ruta del archivo</label><div class="row" style="flex-wrap:nowrap"><input type="text" value="${esc(s.link || "")}" placeholder="https://… o \\\\servidor\\carpeta\\archivo.xlsx" onchange="setReq('${p.id}','${r.id}',{link:this.value})">${/^https?:/.test(s.link || "") ? `<a class="btn sm" target="_blank" href="${esc(s.link)}">Abrir</a>` : ""}</div></div>
@@ -965,7 +968,12 @@ async function cargarContenido() {
     for (const p of C.personas) { const ya = PM.get(p.id); if (!ya || reemplazarOrg) ops.push({op: "set", col: "personas", id: p.id, data: {...sinId(p), acompana: ya?.acompana || []}}); }
     for (const p of C.pilares) ops.push({op: "set", col: "pilares", id: p.id, data: sinId(p)});
     for (const p of C.puntos) { const ya = QM.get(p.id); ops.push({op: "set", col: "puntos", id: p.id, data: {...sinId(p), resp: mantener && ya ? (ya.resp || []) : p.resp}}); }
-    for (const s of C.seg) if (!S.seg[s.id]) ops.push({op: "set", col: "seg", id: s.id, data: {reqs: s.reqs, upd: new Date().toISOString(), updPor: "carga inicial"}});
+    for (const s of C.seg) {   // estados que dedujo la auditoría: nunca pisan lo que ya cargó alguien
+      const ya = S.seg[s.id];
+      if (!ya) { ops.push({op: "set", col: "seg", id: s.id, data: {reqs: s.reqs, upd: new Date().toISOString(), updPor: "carga inicial"}}); continue; }
+      const falta = Object.fromEntries(Object.entries(s.reqs).filter(([rid]) => !ya.reqs?.[rid]));
+      if (Object.keys(falta).length) ops.push({op: "set", col: "seg", id: s.id, data: {reqs: falta}, merge: true});
+    }
     if (!S.rutinas.length) for (const r of C.rutinas) ops.push({op: "set", col: "rutinas", id: uid6(), data: {...r, ultima: "", n: 0, creadoPor: ME.uid, creado: new Date().toISOString()}});
     if (C.glosario) ops.push({op: "set", col: "config", id: "glosario", data: {items: C.glosario.map(([t, d]) => ({t, d}))}});
     msg(`Guardando ${ops.length} documentos…`);
